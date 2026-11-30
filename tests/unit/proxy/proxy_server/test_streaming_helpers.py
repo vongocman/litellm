@@ -1156,6 +1156,37 @@ async def test_iter_with_keepalive_cancel_on_early_close():
 
 
 @pytest.mark.asyncio
+async def test_iter_with_keepalive_retrieves_finished_task_exception_on_early_close():
+    """AUTO-608: an upstream that ends (StopAsyncIteration) while the generator is
+    suspended at a keepalive yield leaves a finished-with-exception pending task.
+    Closing early must retrieve it, so asyncio never logs 'Task exception was
+    never retrieved'."""
+    import gc
+
+    async def _empty_after_delay() -> AsyncIterator[object]:
+        await asyncio.sleep(0.1)
+        return
+        yield  # pragma: no cover - makes this an async generator
+
+    loop = asyncio.get_running_loop()
+    previous_handler = loop.get_exception_handler()
+    reported: list[str] = []
+    loop.set_exception_handler(lambda _loop, ctx: reported.append(str(ctx.get("message"))))
+    try:
+        gen = _iter_with_keepalive(_empty_after_delay(), lambda _: 0.05, keepalive_seconds=0.05)
+        assert await gen.__anext__() is ps._STREAM_KEEPALIVE
+        await asyncio.sleep(0.3)  # upstream finishes: pending task holds StopAsyncIteration
+        await gen.aclose()
+        del gen
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous_handler)
+
+    assert not [m for m in reported if "never retrieved" in m], reported
+
+
+@pytest.mark.asyncio
 async def test_iter_with_keepalive_disables_after_fallback_lowers_interval():
     """Greptile P1: a mid-stream router fallback can hand off to a deployment
     with a different (or disabled) keepalive policy partway through the same

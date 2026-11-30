@@ -9873,12 +9873,20 @@ async def _iter_with_keepalive(
             yield item
             current_keepalive_seconds = resolve_keepalive_seconds(item)
     finally:
-        if pending is not None and not pending.done():
-            pending.cancel()
+        if pending is not None:
+            if not pending.done():
+                pending.cancel()
+            # Also retrieve the outcome of an already-finished task (e.g. the
+            # upstream ended while we were suspended at a keepalive yield), so
+            # asyncio does not log "Task exception was never retrieved".
             try:
                 await pending
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, StopAsyncIteration):
                 pass
+            except Exception as e:
+                verbose_proxy_logger.debug(
+                    "_iter_with_keepalive: discarded pending upstream task error: %r", e
+                )
 
 
 class _DeploymentKeepaliveConfig(NamedTuple):
